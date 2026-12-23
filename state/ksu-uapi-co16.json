@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "track": "CO16",
+  "managers": {
+    "BakaSU": {
+      "manager_uapi": 7,
+      "kernel_uapi": 7,
+      "manager_ref": "4ccbfff022d30158990098e915066f10dc273534",
+      "kernel_ref": "4ccbfff022d30158990098e915066f10dc273534",
+      "last_release_version": "PHB110_16.0.5.1301(CN01)",
+      "run_id": 51425696672
+    },
+    "FinaSU": {
+      "manager_uapi": 7,
+      "kernel_uapi": 7,
+      "manager_ref": "v2.1.1",
+      "kernel_ref": "feaa74ea2a33257d9334d0321815d0335580aa40",
+      "last_release_version": "PHB110_16.0.5.1301(CN01)",
+      "run_id": 51425700415
+    }
+  }
+}
