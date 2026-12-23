@@ -1,0 +1,333 @@
+name: Weekly Kernel Update
+
+# 每周一次：追平上游 → 刷新映射表（顺带）→ 读源码版本查表 → 触发两版编译 → 发 Release
+# 判定只有一条：查表是否命中源码 SUBLEVEL。命中就发；不命中用表里最新一行编，但不发 Release。
+# 表刷新是顺带动作，成败不影响发布判定；放前面只是让它本次补的行能参与本次匹配。
+on:
+  schedule:
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '演练：只追平上游 + 刷新表 + 查参数，不派发编译（默认关闭＝真编译）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: weekly-kernel
+  cancel-in-progress: false
+
+env:
+  REPO: ${{ github.repository }}
+  MAP: state/kernel-map.json
+  # 源码 SUBLEVEL 从这里读（一行 curl，不 clone）
+  KSRC_MAKEFILE: https://raw.githubusercontent.com/OnePlusOSS/android_kernel_common_oneplus_sm8550/oneplus/sm8550_b_16.0.0_oneplus_11/Makefile
+  # oplusrom 的机型目录：版本文件名列表，每个 .txt 里是直链或 downloadCheck 地址
+  OPLUSROM_DIR: https://github.com/chlink2025/oplusrom/tree/main/links/%E4%B8%80%E5%8A%A011
+  OPLUSROM_RAW: https://raw.githubusercontent.com/chlink2025/oplusrom/main/links/%E4%B8%80%E5%8A%A011
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  # ---- 17 项固定参数 ----
+  P_FILE: oneplus_11_b
+  P_SUSFS_CI: CI
+  P_KPM: N/A
+  P_DYNAMIC_REPO: Numbersf
+  P_LZ4_UPDATE: true
+  P_ZRAM: 1/lz4kd/8589934592
+  P_FAST_BUILD: true
+  P_LSM_BBG: true
+  P_NETFILTER: true
+  P_CCM: true
+  P_UNICODE_BYPASS: true
+  P_SCHED_HMBIRD: false
+  P_DROID_SPACES: true
+  P_RE_KERNEL: true
+  P_SUSFS_DEV: false
+  P_SPACE_NOCLEAN: false
+  P_BUILD_NOCACHE: false
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/schedule'
+    name: 追平 + 刷新表 + 查参数 + 派发 + 归档
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    outputs:
+      suffix: ${{ steps.params.outputs.suffix }}
+      build_time: ${{ steps.params.outputs.build_time }}
+      sublevel: ${{ steps.params.outputs.sublevel }}
+      version: ${{ steps.params.outputs.version }}
+      mode: ${{ steps.params.outputs.mode }}
+      src: ${{ steps.params.outputs.src }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ---------- 1. 追平上游（区分「已最新」和「真失败」） ----------
+      - name: 追平上游
+        id: sync
+        run: |
+          set -uo pipefail
+          CONFLICT=0
+          for b in BakaSU FinaSU; do
+            echo "== 追平 $b"
+            out=$(gh api -X POST "repos/$REPO/merge-upstream" -f branch="$b" 2>&1) && {
+              echo "  成功: $out"
+            } || {
+              case "$out" in
+                *"not behind"*|*"already up to date"*|*"up to date"*)
+                  echo "  已是最新" ;;
+                *conflict*|*Conflict*)
+                  echo "::warning::$b 追平遇到冲突，本次沿用旧脚本构建"
+                  CONFLICT=1 ;;
+                *)
+                  echo "::warning::$b 追平失败（非冲突）：$out"
+                  CONFLICT=1 ;;
+              esac
+            }
+          done
+          echo "sync_conflict=$CONFLICT" >> "$GITHUB_OUTPUT"
+
+      # 每版 URL 由 oplusrom 提供。本次刷新失败时仍然可以查已有的表。
+      - name: 刷新映射表
+        id: refresh
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          set +e
+          mkdir -p work state
+
+          # 2a. 版本列表（从目录页 HTML 里取文件名，去重）
+          curl -sL --max-time 60 -A "Mozilla/5.0" "$OPLUSROM_DIR" -o work/dir.html || true
+          grep -o '"name":"PHB110_[^"]*\.txt"' work/dir.html 2>/dev/null \
+            | sed 's/.*"name":"//; s/"$//' | sort -u > work/versions.txt || true
+          echo "目录里 $(wc -l < work/versions.txt) 个版本："
+          if [ ! -s work/versions.txt ]; then echo '::error::目录读取失败或为空'; exit 1; fi
+          cat work/versions.txt
+
+          # 2b. 差集（表里没有的版本），按数值逐段降序
+          python3 - <<'PY'
+          import json, os, re
+          vs = [l.strip() for l in open('work/versions.txt') if l.strip()]
+          def key(v):
+              m = re.search(r'_(\d+)\.(\d+)\.(\d+)\.(\d+)', v)
+              return [int(x) for x in m.groups()] if m else [0,0,0,0]
+          vs.sort(key=key, reverse=True)
+          known = set()
+          if os.path.exists(os.environ['MAP']):
+              known = {e['version'] for e in json.load(open(os.environ['MAP'])).get('entries', [])}
+          todo = [v for v in vs if (v[:-4] if v.endswith('.txt') else v) not in known]
+          open('work/todo.txt','w').write('\n'.join(todo) + ('\n' if todo else ''))
+          print(f'表里已有 {len(known)} 版，本轮待补 {len(todo)} 版')
+          PY
+          [ -f work/todo.txt ] || exit 1
+          echo "pending=$(wc -l < work/todo.txt)" >> "$GITHUB_OUTPUT"
+          cat work/todo.txt
+
+          # 2c. 工具（一次准备）
+          if [ -s work/todo.txt ]; then
+            curl -fsSL -o work/pd.zip "https://github.com/rhythmcache/payload-dumper-rust/releases/download/payload-dumper-rust-v0.8.4/payload_dumper-linux-x86_64.zip" || true
+            unzip -q -o work/pd.zip -d work/pd >/dev/null 2>&1 || true
+            chmod +x work/pd/payload_dumper 2>/dev/null || true
+            gh release download --repo topjohnwu/Magisk -p 'Magisk-*.apk' -D work --clobber >/dev/null 2>&1 || true
+            unzip -q -o work/Magisk-*.apk 'lib/x86_64/libmagiskboot.so' -d work/mb >/dev/null 2>&1 || true
+            chmod +x work/mb/lib/x86_64/libmagiskboot.so 2>/dev/null || true
+          fi
+
+          # 2d. 逐版补行（单个失败只记一笔，不中断）
+          : > work/new.tsv
+          FAILED=0
+          while read -r V; do
+            [ -n "$V" ] || continue
+            echo "===== $V"
+            ENC=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "$V")
+            URL=$(curl -s --max-time 40 "$OPLUSROM_RAW/$ENC" | head -1)
+            case "$URL" in
+              http*) ;;
+              *) echo "::warning::$V 的 .txt 里没有链接"; FAILED=$((FAILED+1)); continue ;;
+            esac
+            # downloadCheck 是接口跳转：必须带 userid 头取 302 的 Location，那才是带签名的直链
+            case "$URL" in
+              *downloadCheck*)
+                REAL=$(curl -sI --max-time 25 -H "userid: oplus-ota|" "$URL" | tr -d '\r' | awk 'tolower($1)=="location:"{print $2; exit}')
+                if [ -z "$REAL" ]; then echo "::warning::$V 没能解析出 302 目标"; FAILED=$((FAILED+1)); continue; fi
+                URL="$REAL" ;;
+            esac
+            # 照 oplus-ota.sh 的做法：先带 Range 头 HEAD 一次，确认回 206（支持按需提取）
+            R206=$(curl -sI --max-time 15 -H "Range: bytes=0-1048575" "$URL" 2>/dev/null | grep -c '206' || true)
+            if [ "${R206:-0}" -lt 1 ]; then
+              echo "::warning::$V 直链不支持 range（没有 206）"; FAILED=$((FAILED+1)); continue
+            fi
+            rm -rf work/boot; mkdir -p work/boot
+            if ! work/pd/payload_dumper --user-agent "payload-dumper/0.8.4" -i boot -o work/boot "$URL" > work/pd.log 2>&1 || [ ! -f work/boot/boot.img ]; then
+              echo "::warning::$V 取 boot 失败：$(tail -1 work/pd.log | cut -c1-160)"; FAILED=$((FAILED+1)); continue
+            fi
+            if ! ( cd work/boot && ../mb/lib/x86_64/libmagiskboot.so unpack boot.img > ../mb.log 2>&1 ) || [ ! -f work/boot/kernel ]; then
+              echo "::warning::$V 解 boot 失败"; FAILED=$((FAILED+1)); continue
+            fi
+            VER=$(grep -aoE '5\.15\.[0-9]+-android[0-9]+-8-(o-)?([0-9]+-)?g[0-9a-f]+' work/boot/kernel 2>/dev/null | head -1)
+            BTN=$(grep -aoE 'SMP PREEMPT [A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9:]{8} UTC [0-9]{4}' work/boot/kernel 2>/dev/null | head -1 | sed 's/^SMP PREEMPT //')
+            if [ -z "$VER" ] || [ -z "$BTN" ]; then
+              echo "::warning::$V 没解出内核串"; FAILED=$((FAILED+1)); continue
+            fi
+            printf '%s\t%s\t%s\n' "${V%.txt}" "$VER" "$BTN" >> work/new.tsv
+            echo "  读到 $VER | $BTN"
+          done < work/todo.txt
+
+          echo "failed=$FAILED" >> "$GITHUB_OUTPUT"
+          echo "added=$(wc -l < work/new.tsv)" >> "$GITHUB_OUTPUT"
+          if [ ! -s work/new.tsv ]; then exit "$((FAILED > 0))"; fi
+          # 2e. 合并进表（按数值降序），有变化就提交
+          python3 - <<'PY' || { echo "::error::写表失败"; exit 1; }
+          import json, os, re, datetime
+          def key(v):
+              m = re.search(r'_(\d+)\.(\d+)\.(\d+)\.(\d+)', v)
+              return [int(x) for x in m.groups()] if m else [0,0,0,0]
+          p = os.environ['MAP']
+          d = json.load(open(p)) if os.path.exists(p) else {'entries': []}
+          E = {}
+          for e in d.get('entries', []):
+              e['version'] = re.sub(r'\.txt$', '', e['version'])
+              E[e['version']] = e
+          for line in open('work/new.tsv'):
+              parts = line.rstrip('\n').split('\t')
+              if len(parts) != 3: continue
+              ver, uts, bt = parts
+              suff = re.sub(r'^[0-9.]+-android[0-9]+-', '', uts)
+              sub = re.search(r'^5\.15\.(\d+)', uts)
+              E[ver] = {
+                  'version': ver, 'key': key(ver), 'uts': uts,
+                  'sublevel': sub.group(1) if sub else '',
+                  'suffix': suff, 'build_time': bt,
+                  'fetched_at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              }
+          d['entries'] = sorted(E.values(), key=lambda e: e['key'], reverse=True)
+          d['updated_at'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+          with open(p+'.tmp','w') as f: json.dump(d,f,ensure_ascii=False,indent=2)
+          os.replace(p+'.tmp',p)
+          print(f'表里现有 {len(d["entries"])} 版')
+          PY
+
+          echo "本轮失败 $FAILED 版"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set -e
+          git add "$MAP"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(map): 补 $(wc -l < work/new.tsv) 版 $(date -u +%F)"
+            git push || { echo '::warning::表未推送，本次仍查本地表'; exit 1; }
+          fi
+          [ "$FAILED" -eq 0 ]
+
+      # ---------- 3. 查表定参数（唯一的判定点） ----------
+      - name: 读源码版本并查表
+        id: params
+        run: |
+          set -uo pipefail
+          mkdir -p work
+          curl -fsSL --max-time 40 "$KSRC_MAKEFILE" -o work/Makefile
+          SRC=$(awk '/^SUBLEVEL/{print $3}' work/Makefile 2>/dev/null | tail -1)
+          SRC="${SRC//[[:space:]]/}"
+          echo "源码 SUBLEVEL=${SRC:-<空>}"
+          if ! [[ "$SRC" =~ ^[0-9]+$ ]]; then
+            echo "::error::读不到源码 SUBLEVEL（Makefile 地址可能变了）"; exit 1
+          fi
+          if [ ! -s "$MAP" ]; then
+            echo "::error::映射表为空或不存在，没有可用参数"; exit 1
+          fi
+
+          SRC="$SRC" python3 - <<'PY'
+          import json, os
+          src = os.environ['SRC']
+          with open(os.environ['MAP']) as stream: E = json.load(stream)['entries']
+          if not E:
+              print('::error::表里没有任何版本'); raise SystemExit(1)
+          cand = [e for e in E if e['sublevel'] == src]
+          if cand:
+              e = max(cand, key=lambda x: x['key']); mode = 'matched'
+          else:
+              e = max(E, key=lambda x: x['key']); mode = 'fallback'
+          if not all(isinstance(e.get(k),str) and e[k].strip() for k in ('version','suffix','sublevel','build_time')):
+              raise SystemExit('::error::所选行缺参数，未派发')
+          out = open(os.environ['GITHUB_OUTPUT'], 'a')
+          for k, v in (('suffix', e['suffix']), ('build_time', e['build_time']),
+                       ('sublevel', e['sublevel']), ('version', e['version']),
+                       ('mode', mode), ('src', src)):
+              out.write(f'{k}={v}\n')
+          out.close()
+          print(f"模式={mode} 版本={e['version']} SUBLEVEL={e['sublevel']} SUFFIX={e['suffix']} BUILD_TIME={e['build_time']}")
+          if mode == 'fallback':
+              print(f"::warning::源码 SUBLEVEL={src} 在表里没有对应版本，回落到 {e['version']}；本轮只编译不发布")
+          PY
+
+      # ---------- 4. 真跑时才派发 ----------
+      - name: 派发两版并核对本次运行
+        id: builds
+        if: env.DRY_RUN != 'true'
+        env:
+          SUFFIX: ${{ steps.params.outputs.suffix }}
+          BT: ${{ steps.params.outputs.build_time }}
+          SUB: ${{ steps.params.outputs.sublevel }}
+          MODE: ${{ steps.params.outputs.mode }}
+        run: python3 scripts/dispatch.py
+
+      - name: 发 Release
+        id: publish
+        if: success() && env.DRY_RUN != 'true' && steps.builds.outcome == 'success' && steps.params.outputs.mode == 'matched'
+        run: |
+          set -uo pipefail
+          TAG="kernel-$(date -u +%Y%m%d)"
+          gh release create "$TAG" --repo "$REPO" --title "$TAG" \
+            --notes "对应官方版本 ${{ steps.params.outputs.version }}；内核伪装 SUFFIX=${{ steps.params.outputs.suffix }} / BUILD_TIME=${{ steps.params.outputs.build_time }} / SUBLEVEL=${{ steps.params.outputs.sublevel }}；下载前请核对你手机的版本号是否一致。" \
+            rel/*.zip || { echo "::error::Release 创建失败"; exit 1; }
+
+      # ---------- 实际执行结果（含演练及失败） ----------
+      - name: 报告
+        if: always()
+        run: |
+          set -uo pipefail
+          N=$(python3 -c "import json;print(len(json.load(open('$MAP'))['entries']))" 2>/dev/null || echo 0)
+          if [ "${{ steps.publish.outcome }}" = success ]; then
+            RESULT='已发布'
+          elif [ "${{ steps.params.outcome }}" != success ]; then
+            RESULT='查参未完成，未发布'
+          elif [ "$DRY_RUN" = true ]; then
+            RESULT='演练，未派发、未发布'
+          elif [ "${{ steps.builds.outcome }}" != success ]; then
+            RESULT='派发、等待或取包失败，未发布；核对下方运行记录'
+          elif [ "${{ steps.params.outputs.mode }}" = fallback ]; then
+            RESULT='回落构建，产物保留在各子任务，未发布'
+          else
+            RESULT='发布步骤未成功，请核对 Releases'
+          fi
+          {
+            echo "## 每周内核构建 $(date -u +%F)"
+            echo
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 判定 | \`${{ steps.params.outputs.mode }}\` |"
+            echo "| 所选版本 | \`${{ steps.params.outputs.version }}\` |"
+            echo "| 源码 SUBLEVEL | \`${{ steps.params.outputs.src }}\` |"
+            echo "| 伪装 SUFFIX | \`${{ steps.params.outputs.suffix }}\` |"
+            echo "| BUILD_TIME | \`${{ steps.params.outputs.build_time }}\` |"
+            echo "| RESUBLEVEL | \`${{ steps.params.outputs.sublevel }}\` |"
+            echo "| 表中版本数 | $N |"
+            echo "| 待补 / 新增 / 失败 | ${{ steps.refresh.outputs.pending }} / ${{ steps.refresh.outputs.added }} / ${{ steps.refresh.outputs.failed }} |"
+            echo "| 表刷新 | ${{ steps.refresh.outcome }} |"
+            echo "| 同步异常 | ${{ steps.sync.outputs.sync_conflict }} |"
+            echo "| 本轮结果 | $RESULT |"
+            echo
+            echo "构建 run："
+            if [ -s runs.txt ]; then
+              while read -r line; do echo "- \`$line\` → https://github.com/$REPO/actions/runs/${line##*=}"; done < runs.txt
+            else
+              echo "- （无已确认的 run ID）"
+            fi
+            echo
+            echo "产物："
+            ls -1 rel 2>/dev/null | sed 's/^/- /' || echo "- （无）"
+          } >> "$GITHUB_STEP_SUMMARY"

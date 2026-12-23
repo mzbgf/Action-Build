@@ -1,0 +1,173 @@
+{
+  "entries": [
+    {
+      "version": "PHB110_17.0.1.200(CN01)",
+      "key": [
+        17,
+        0,
+        1,
+        200
+      ],
+      "uts": "5.15.197-android13-8-o-01222-g5db9a745ae6b",
+      "sublevel": "197",
+      "suffix": "8-o-01222-g5db9a745ae6b",
+      "build_time": "Mon Sep 14 03:10:26 UTC 2026",
+      "fetched_at": "2026-12-23T08:55:09Z"
+    },
+    {
+      "version": "PHB110_16.0.5.1301(CN01)",
+      "key": [
+        16,
+        0,
+        5,
+        1301
+      ],
+      "uts": "5.15.197-android13-8-o-01214-gbee5b6ef6244",
+      "sublevel": "197",
+      "suffix": "8-o-01214-gbee5b6ef6244",
+      "build_time": "Fri Aug 7 06:32:56 UTC 2026",
+      "fetched_at": "2026-12-23T08:54:34Z"
+    },
+    {
+      "version": "PHB110_16.0.5.1002(CN01)",
+      "key": [
+        16,
+        0,
+        5,
+        1002
+      ],
+      "uts": "5.15.180-android13-8-o-01179-g2b658b8c77d0",
+      "sublevel": "180",
+      "suffix": "8-o-01179-g2b658b8c77d0",
+      "build_time": "Tue Jul 7 06:58:32 UTC 2026",
+      "fetched_at": "2026-11-24T21:38:51Z"
+    },
+    {
+      "version": "PHB110_16.0.5.701(CN01)",
+      "key": [
+        16,
+        0,
+        5,
+        701
+      ],
+      "uts": "5.15.180-android13-8-o-01178-gfc2079499f31",
+      "sublevel": "180",
+      "suffix": "8-o-01178-gfc2079499f31",
+      "build_time": "Thu Apr 2 08:08:53 UTC 2026",
+      "fetched_at": "2026-11-24T21:38:51Z"
+    },
+    {
+      "version": "PHB110_16.0.3.500(CN01)",
+      "key": [
+        16,
+        0,
+        3,
+        500
+      ],
+      "uts": "5.15.180-android13-8-o-01176-g6333b0dbc8ed",
+      "sublevel": "180",
+      "suffix": "8-o-01176-g6333b0dbc8ed",
+      "build_time": "Fri Dec 12 11:37:03 UTC 2025",
+      "fetched_at": "2026-11-24T21:38:51Z"
+    },
+    {
+      "version": "PHB110_16.0.2.400(CN01)",
+      "key": [
+        16,
+        0,
+        2,
+        400
+      ],
+      "uts": "5.15.180-android13-8-o-01174-g112670b1e39a",
+      "sublevel": "180",
+      "suffix": "8-o-01174-g112670b1e39a",
+      "build_time": "Wed Dec 17 06:52:40 UTC 2025",
+      "fetched_at": "2026-11-24T21:38:51Z"
+    },
+    {
+      "version": "PHB110_16.0.1.300(CN01)",
+      "key": [
+        16,
+        0,
+        1,
+        300
+      ],
+      "uts": "5.15.167-android13-8-o-01155-ga71f0d7db4db",
+      "sublevel": "167",
+      "suffix": "8-o-01155-ga71f0d7db4db",
+      "build_time": "Fri Sep 19 12:00:24 UTC 2025",
+      "fetched_at": "2026-11-24T21:38:51Z"
+    },
+    {
+      "version": "PHB110_15.0.0.861(CN01)",
+      "key": [
+        15,
+        0,
+        0,
+        861
+      ],
+      "uts": "5.15.167-android13-8-o-01144-gb3f32e037fab",
+      "sublevel": "167",
+      "suffix": "8-o-01144-gb3f32e037fab",
+      "build_time": "Fri Sep 5 06:37:22 UTC 2025",
+      "fetched_at": "2026-11-24T20:43:37Z"
+    },
+    {
+      "version": "PHB110_15.0.0.700(CN01)",
+      "key": [
+        15,
+        0,
+        0,
+        700
+      ],
+      "uts": "5.15.149-android13-8-o-01127-ga2c6d94475ba",
+      "sublevel": "149",
+      "suffix": "8-o-01127-ga2c6d94475ba",
+      "build_time": "Thu Mar 20 12:09:30 UTC 2025",
+      "fetched_at": "2026-11-24T20:43:37Z"
+    },
+    {
+      "version": "PHB110_14.0.0.813(CN01)",
+      "key": [
+        14,
+        0,
+        0,
+        813
+      ],
+      "uts": "5.15.123-android13-8-00766-gf04dea8b48fa",
+      "sublevel": "123",
+      "suffix": "8-00766-gf04dea8b48fa",
+      "build_time": "Fri Sep 13 08:36:05 UTC 2024",
+      "fetched_at": "2026-11-24T21:48:11Z"
+    },
+    {
+      "version": "PHB110_14.0.0.401(CN01)",
+      "key": [
+        14,
+        0,
+        0,
+        401
+      ],
+      "uts": "5.15.94-android13-8-o-00718-gdd3c2549102f",
+      "sublevel": "94",
+      "suffix": "8-o-00718-gdd3c2549102f",
+      "build_time": "Thu Jan 4 05:01:04 UTC 2024",
+      "fetched_at": "2026-11-24T20:43:37Z"
+    },
+    {
+      "version": "PHB110_13.1.0.196(CN01)",
+      "key": [
+        13,
+        1,
+        0,
+        196
+      ],
+      "uts": "5.15.74-android13-8-o-gaa4c29b7e680",
+      "sublevel": "74",
+      "suffix": "8-o-gaa4c29b7e680",
+      "build_time": "Tue Jun 20 11:26:50 UTC 2023",
+      "fetched_at": "2026-11-24T21:50:13Z"
+    }
+  ],
+  "updated_at": "2026-12-23T08:55:09Z"
+}
