@@ -178,12 +178,19 @@ on:
         required: true
         default: false
 
-# Default-branch registration only. Dispatches against a build ref use that ref's workflow.
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  select-ref:
+  receipt:
+    if: github.ref == 'refs/heads/probe'
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - run: |
-          echo '::error::Select BakaSU or FinaSU as the build ref, not schedule.'
-          exit 1
+      - name: Record test run ID
+        run: printf '%s' "$GITHUB_RUN_ID" > run.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receipt
+          path: run.txt
+          if-no-files-found: error
+          retention-days: 1
