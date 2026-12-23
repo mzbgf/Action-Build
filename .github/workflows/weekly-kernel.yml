@@ -71,7 +71,7 @@ jobs:
       - name: 追平上游
         id: sync
         env:
-          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          GH_TOKEN: '${{ secrets.UPSTREAM_SYNC_TOKEN }}'
         run: |
           set -uo pipefail
           if [ -z "$GH_TOKEN" ]; then echo "::error::UPSTREAM_SYNC_TOKEN 未配置"; exit 1; fi
