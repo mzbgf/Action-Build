@@ -24,6 +24,7 @@ concurrency:
 env:
   REPO: ${{ github.repository }}
   MAP: state/kernel-map.json
+  UAPI_STATE: state/ksu-uapi-co16.json
   # 源码 SUBLEVEL 从这里读（一行 curl，不 clone）
   KSRC_MAKEFILE: https://raw.githubusercontent.com/OnePlusOSS/android_kernel_common_oneplus_sm8550/oneplus/sm8550_b_16.0.0_oneplus_11/Makefile
   # oplusrom 的机型目录：版本文件名列表，每个 .txt 里是直链或 downloadCheck 地址
@@ -63,6 +64,7 @@ jobs:
       version: ${{ steps.params.outputs.version }}
       mode: ${{ steps.params.outputs.mode }}
       src: ${{ steps.params.outputs.src }}
+      builds: ${{ steps.params.outputs.builds }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -226,67 +228,164 @@ jobs:
           fi
           [ "$FAILED" -eq 0 ]
 
-      # ---------- 3. 查表定参数（唯一的判定点） ----------
-      - name: 读源码版本并查表
+      # ---------- 3. 只在 ColorOS 16 轨道内定参数，并按 UAPI 兼容变化决定构建 ----------
+      - name: 选 ColorOS 16 版本并检查 UAPI
         id: params
         run: |
-          set -uo pipefail
+          set -euo pipefail
           mkdir -p work
           curl -fsSL --max-time 40 "$KSRC_MAKEFILE" -o work/Makefile
-          SRC=$(awk '/^SUBLEVEL/{print $3}' work/Makefile 2>/dev/null | tail -1)
-          SRC="${SRC//[[:space:]]/}"
-          echo "源码 SUBLEVEL=${SRC:-<空>}"
+          SRC=$(awk '/^SUBLEVEL/{print $3}' work/Makefile | tail -1 | tr -d '[:space:]')
           if ! [[ "$SRC" =~ ^[0-9]+$ ]]; then
-            echo "::error::读不到源码 SUBLEVEL（Makefile 地址可能变了）"; exit 1
+            echo "::error::读不到 ColorOS 16 源码 SUBLEVEL"; exit 1
           fi
-          if [ ! -s "$MAP" ]; then
-            echo "::error::映射表为空或不存在，没有可用参数"; exit 1
-          fi
+          if [ ! -s "$MAP" ]; then echo "::error::映射表为空"; exit 1; fi
 
-          SRC="$SRC" python3 - <<'PY'
+          # 先限制到 PHB110_16.*，再按当前 ColorOS 16 源码 SUBLEVEL 匹配。
+          SRC="$SRC" MAP="$MAP" GITHUB_OUTPUT="$GITHUB_OUTPUT" python3 - <<'PYSEL'
           import json, os
           src = os.environ['SRC']
-          with open(os.environ['MAP']) as stream: E = json.load(stream)['entries']
-          if not E:
-              print('::error::表里没有任何版本'); raise SystemExit(1)
-          cand = [e for e in E if e['sublevel'] == src]
-          if cand:
-              e = max(cand, key=lambda x: x['key']); mode = 'matched'
-          else:
-              e = max(E, key=lambda x: x['key']); mode = 'fallback'
-          if not all(isinstance(e.get(k),str) and e[k].strip() for k in ('version','suffix','sublevel','build_time')):
-              raise SystemExit('::error::所选行缺参数，未派发')
-          out = open(os.environ['GITHUB_OUTPUT'], 'a')
-          for k, v in (('suffix', e['suffix']), ('build_time', e['build_time']),
-                       ('sublevel', e['sublevel']), ('version', e['version']),
-                       ('mode', mode), ('src', src)):
+          entries = json.load(open(os.environ['MAP']))['entries']
+          track = [e for e in entries if e.get('version','').startswith('PHB110_16.')]
+          if not track:
+              raise SystemExit('::error::映射表没有 ColorOS 16 版本')
+          exact = [e for e in track if e.get('sublevel') == src]
+          e = max(exact or track, key=lambda x: x['key'])
+          mode = 'matched' if exact else 'fallback'
+          for k in ('version','suffix','sublevel','build_time'):
+              if not isinstance(e.get(k),str) or not e[k].strip():
+                  raise SystemExit(f'::error::ColorOS 16 所选行缺少 {k}')
+          out = open(os.environ['GITHUB_OUTPUT'],'a')
+          for k,v in (('suffix',e['suffix']),('build_time',e['build_time']),
+                      ('sublevel',e['sublevel']),('version',e['version']),
+                      ('mode',mode),('src',src)):
               out.write(f'{k}={v}\n')
           out.close()
-          print(f"模式={mode} 版本={e['version']} SUBLEVEL={e['sublevel']} SUFFIX={e['suffix']} BUILD_TIME={e['build_time']}")
-          if mode == 'fallback':
-              print(f"::warning::源码 SUBLEVEL={src} 在表里没有对应版本，回落到 {e['version']}；本轮只编译不发布")
-          PY
+          print(f"ColorOS 16 {mode}: {e['version']} / SUBLEVEL={e['sublevel']} / source={src}")
+          if not exact:
+              print(f"::warning::没有同 SUBLEVEL 的 ColorOS 16 OTA；按既有策略只编译、不发布（回退行 {e['version']}）")
+          PYSEL
 
-      # ---------- 4. 真跑时才派发 ----------
-      - name: 派发两版并核对本次运行
+          # Manager UAPI 取实际被打包的 Manager 来源：BakaSU 最新成功 Manager CI run；
+          # FinaSU 当前 latest release。内置 UAPI 取各自 build selector 使用的 branch。
+          B_RUN_JSON=$(gh run list --repo Baka-SU/BakaSU --workflow 'Build Manager' --branch main --status success --limit 1 --json databaseId,headSha)
+          B_RUN_ID=$(printf '%s' "$B_RUN_JSON" | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x; print(x[0]["databaseId"])')
+          B_MANAGER_REF=$(printf '%s' "$B_RUN_JSON" | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x; print(x[0]["headSha"])')
+          gh api "repos/Baka-SU/BakaSU/actions/runs/$B_RUN_ID/artifacts" --jq '[.artifacts[]|select(.name=="Manager-release" and .expired==false)]|length' | grep -qx '1' || { echo '::error::最新 BakaSU Manager run 没有可用 Manager-release artifact'; exit 1; }
+          B_MANAGER_UAPI=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/Baka-SU/BakaSU/$B_MANAGER_REF/uapi/supercall.h" | sed -nE 's/.*KERNEL_SU_UAPI_VERSION[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -1)
+          B_KERNEL_REF=$(gh api repos/Baka-SU/BakaSU/branches/main --jq .commit.sha)
+          B_KERNEL_UAPI=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/Baka-SU/BakaSU/$B_KERNEL_REF/uapi/supercall.h" | sed -nE 's/.*KERNEL_SU_UAPI_VERSION[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -1)
+
+          F_MANAGER_REF=$(gh release view --repo LyraVoid/FinaSU --json tagName --jq .tagName)
+          F_MANAGER_UAPI=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/LyraVoid/FinaSU/$F_MANAGER_REF/uapi/supercall.h" | sed -nE 's/.*KERNEL_SU_UAPI_VERSION[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -1)
+          F_KERNEL_REF=$(gh api repos/LyraVoid/FinaSU/branches/dev --jq .commit.sha)
+          F_KERNEL_UAPI=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/LyraVoid/FinaSU/$F_KERNEL_REF/uapi/supercall.h" | sed -nE 's/.*KERNEL_SU_UAPI_VERSION[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -1)
+
+          for n in B_MANAGER_UAPI B_KERNEL_UAPI F_MANAGER_UAPI F_KERNEL_UAPI; do
+            v=${!n}; if ! [[ "$v" =~ ^[0-9]+$ ]]; then echo "::error::$n 读取失败"; exit 1; fi
+          done
+          if [ "$B_MANAGER_UAPI" != "$B_KERNEL_UAPI" ]; then
+            echo "::error::BakaSU Manager UAPI=$B_MANAGER_UAPI 与内置内核 UAPI=$B_KERNEL_UAPI 不匹配；本次不派发、不发布"; exit 1
+          fi
+          if [ "$F_MANAGER_UAPI" != "$F_KERNEL_UAPI" ]; then
+            echo "::error::FinaSU Manager UAPI=$F_MANAGER_UAPI 与内置内核 UAPI=$F_KERNEL_UAPI 不匹配；本次不派发、不发布"; exit 1
+          fi
+
+          export B_MANAGER_UAPI B_KERNEL_UAPI F_MANAGER_UAPI F_KERNEL_UAPI UAPI_STATE
+          BUILDS=$(python3 - <<'PYBUILD'
+          import json, os
+          path=os.environ['UAPI_STATE']
+          state=json.load(open(path)) if os.path.exists(path) else {'managers':{}}
+          candidates={
+            'BakaSU':(int(os.environ['B_MANAGER_UAPI']),int(os.environ['B_KERNEL_UAPI'])),
+            'FinaSU':(int(os.environ['F_MANAGER_UAPI']),int(os.environ['F_KERNEL_UAPI']))}
+          previous=state.get('managers',{})
+          build=[]
+          for name,(m,k) in candidates.items():
+            old=previous.get(name,{})
+            if old.get('manager_uapi') != m or old.get('kernel_uapi') != k:
+              build.append(name)
+          print(','.join(build))
+          PYBUILD
+          )
+          {
+            echo "builds=$BUILDS"
+            echo "baka_manager_uapi=$B_MANAGER_UAPI"; echo "baka_kernel_uapi=$B_KERNEL_UAPI"
+            echo "baka_manager_ref=$B_MANAGER_REF"; echo "baka_kernel_ref=$B_KERNEL_REF"
+            echo "fina_manager_uapi=$F_MANAGER_UAPI"; echo "fina_kernel_uapi=$F_KERNEL_UAPI"
+            echo "fina_manager_ref=$F_MANAGER_REF"; echo "fina_kernel_ref=$F_KERNEL_REF"
+          } >> "$GITHUB_OUTPUT"
+          echo "BakaSU UAPI: Manager=$B_MANAGER_UAPI (source $B_MANAGER_REF), kernel=$B_KERNEL_UAPI (source $B_KERNEL_REF)"
+          echo "FinaSU UAPI: Manager=$F_MANAGER_UAPI (release $F_MANAGER_REF), kernel=$F_KERNEL_UAPI (source $F_KERNEL_REF)"
+          if [ -n "$BUILDS" ]; then echo "UAPI 基线变化，构建：$BUILDS"; else echo '两个 Manager/kernel UAPI 配对均未变化，跳过构建'; fi
+
+      # ---------- 4. 只派发 UAPI 配对变化的管理器 ----------
+      - name: 派发变化的管理器并核对本次运行
         id: builds
-        if: env.DRY_RUN != 'true'
+        if: env.DRY_RUN != 'true' && steps.params.outputs.builds != ''
         env:
           SUFFIX: ${{ steps.params.outputs.suffix }}
           BT: ${{ steps.params.outputs.build_time }}
           SUB: ${{ steps.params.outputs.sublevel }}
           MODE: ${{ steps.params.outputs.mode }}
+          BUILD_BRANCHES: ${{ steps.params.outputs.builds }}
         run: python3 scripts/dispatch.py
 
       - name: 发 Release
         id: publish
         if: success() && env.DRY_RUN != 'true' && steps.builds.outcome == 'success' && steps.params.outputs.mode == 'matched'
+        env:
+          BUILDS: ${{ steps.params.outputs.builds }}
         run: |
-          set -uo pipefail
-          TAG="kernel-$(date -u +%Y%m%d)"
+          set -euo pipefail
+          TAG="kernel-CO16-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" --repo "$REPO" --title "$TAG" \
-            --notes "对应官方版本 ${{ steps.params.outputs.version }}；内核伪装 SUFFIX=${{ steps.params.outputs.suffix }} / BUILD_TIME=${{ steps.params.outputs.build_time }} / SUBLEVEL=${{ steps.params.outputs.sublevel }}；下载前请核对你手机的版本号是否一致。" \
-            rel/*.zip || { echo "::error::Release 创建失败"; exit 1; }
+            --notes "ColorOS 16；对应官方版本 ${{ steps.params.outputs.version }}；构建管理器：$BUILDS；Manager/kernel UAPI 配对已检查；SUBLEVEL=${{ steps.params.outputs.sublevel }}；下载前核对设备版本。" \
+            rel/*.zip
+
+      - name: 记录成功发布的 UAPI 基线
+        id: uapi_state
+        if: success() && steps.publish.outcome == 'success'
+        env:
+          BUILDS: ${{ steps.params.outputs.builds }}
+          VERSION: ${{ steps.params.outputs.version }}
+          B_MANAGER_UAPI: ${{ steps.params.outputs.baka_manager_uapi }}
+          B_KERNEL_UAPI: ${{ steps.params.outputs.baka_kernel_uapi }}
+          B_MANAGER_REF: ${{ steps.params.outputs.baka_manager_ref }}
+          B_KERNEL_REF: ${{ steps.params.outputs.baka_kernel_ref }}
+          F_MANAGER_UAPI: ${{ steps.params.outputs.fina_manager_uapi }}
+          F_KERNEL_UAPI: ${{ steps.params.outputs.fina_kernel_uapi }}
+          F_MANAGER_REF: ${{ steps.params.outputs.fina_manager_ref }}
+          F_KERNEL_REF: ${{ steps.params.outputs.fina_kernel_ref }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYSTATE'
+          import json, os, pathlib
+          p=pathlib.Path(os.environ['UAPI_STATE'])
+          state=json.loads(p.read_text()) if p.exists() else {'schema':1,'track':'CO16','managers':{}}
+          runs={}
+          for line in pathlib.Path('runs.txt').read_text().splitlines():
+            name,rid=line.split('=',1); runs[name]=int(rid)
+          for name in os.environ['BUILDS'].split(','):
+            if not name: continue
+            prefix='B' if name=='BakaSU' else 'F'
+            state['managers'][name]={
+              'manager_uapi':int(os.environ[prefix+'_MANAGER_UAPI']),
+              'kernel_uapi':int(os.environ[prefix+'_KERNEL_UAPI']),
+              'manager_ref':os.environ[prefix+'_MANAGER_REF'],
+              'kernel_ref':os.environ[prefix+'_KERNEL_REF'],
+              'last_release_version':os.environ['VERSION'],
+              'run_id':runs[name]
+            }
+          p.write_text(json.dumps(state,ensure_ascii=False,indent=2)+'\n')
+          PYSTATE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$UAPI_STATE"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(uapi): record published CO16 compatibility baseline"
+            git push
+          fi
 
       # ---------- 实际执行结果（含演练及失败） ----------
       - name: 报告
@@ -300,6 +399,8 @@ jobs:
             RESULT='查参未完成，未发布'
           elif [ "$DRY_RUN" = true ]; then
             RESULT='演练，未派发、未发布'
+          elif [ "${{ steps.params.outputs.builds }}" = '' ]; then
+            RESULT='UAPI 基线未变化，跳过构建'
           elif [ "${{ steps.builds.outcome }}" != success ]; then
             RESULT='派发、等待或取包失败，未发布；核对下方运行记录'
           elif [ "${{ steps.params.outputs.mode }}" = fallback ]; then
@@ -312,9 +413,11 @@ jobs:
             echo
             echo "| 项 | 值 |"
             echo "|---|---|"
-            echo "| 判定 | \`${{ steps.params.outputs.mode }}\` |"
+            echo "| 判定 | ColorOS16 / \`${{ steps.params.outputs.mode }}\` |"
             echo "| 所选版本 | \`${{ steps.params.outputs.version }}\` |"
             echo "| 源码 SUBLEVEL | \`${{ steps.params.outputs.src }}\` |"
+            echo "| UAPI 计划 | BakaSU ${{ steps.params.outputs.baka_manager_uapi }}/${{ steps.params.outputs.baka_kernel_uapi }}；FinaSU ${{ steps.params.outputs.fina_manager_uapi }}/${{ steps.params.outputs.fina_kernel_uapi }} |"
+            echo "| 本次构建 | ${{ steps.params.outputs.builds || '无' }} |"
             echo "| 伪装 SUFFIX | \`${{ steps.params.outputs.suffix }}\` |"
             echo "| BUILD_TIME | \`${{ steps.params.outputs.build_time }}\` |"
             echo "| RESUBLEVEL | \`${{ steps.params.outputs.sublevel }}\` |"

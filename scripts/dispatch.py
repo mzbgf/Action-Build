@@ -85,8 +85,11 @@ def main(probe=False):
     if ref != ('refs/heads/probe' if probe else 'refs/heads/schedule'):
         raise ValueError('Unexpected control branch: ' + ref)
     runs = {}
+    requested = (('probe',) if probe else tuple(x for x in os.environ.get('BUILD_BRANCHES','').split(',') if x))
+    if not probe and (not requested or any(x not in BRANCHES for x in requested) or len(set(requested)) != len(requested)):
+        raise ValueError('BUILD_BRANCHES must be a non-empty unique subset of BakaSU,FinaSU')
     with Path('runs.txt').open('x') as log:
-        for branch in (('probe',) if probe else BRANCHES):
+        for branch in requested:
             inputs = {k: os.environ['P_'+k] for k in FIXED}
             inputs.update(BUILD_TIME=os.environ['BT'], SUFFIX=os.environ['SUFFIX'],
                           RESUBLEVEL=os.environ['SUB'],
