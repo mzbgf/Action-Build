@@ -75,27 +75,45 @@ jobs:
         env:
           GH_TOKEN: '${{ secrets.UPSTREAM_SYNC_TOKEN }}'
         run: |
-          set -uo pipefail
-          if [ -z "$GH_TOKEN" ]; then echo "::error::UPSTREAM_SYNC_TOKEN 未配置"; exit 1; fi
-          CONFLICT=0
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then echo '::error::UPSTREAM_SYNC_TOKEN 未配置'; exit 1; fi
+          # checkout 的浅历史和内置凭据只用于 schedule，不能拿来判定构建分支的祖先关系。
+          sync_dir=$(mktemp -d "$RUNNER_TEMP/branch-sync.XXXXXXXX")
+          trap 'rm -rf -- "$sync_dir"' EXIT
+          git init --bare -q "$sync_dir"
+          cd "$sync_dir"
+          export GIT_TERMINAL_PROMPT=0
+          upstream=https://github.com/Numbersf/Action-Build.git
+          target="https://github.com/$REPO.git"
+
+          sync_branch() {
+            local b=$1 ref="refs/heads/$1" old new
+            timeout 120 git fetch -q --no-tags --no-recurse-submodules "$target" "$ref:refs/local/$b" || return 1
+            timeout 120 git fetch -q --no-tags --no-recurse-submodules "$upstream" "$ref:refs/source/$b" || return 1
+            old=$(git rev-parse "refs/local/$b") || return 1
+            new=$(git rev-parse "refs/source/$b") || return 1
+            if [ "$old" = "$new" ]; then
+              echo "$b up-to-date $old"
+              return 0
+            fi
+            if ! git merge-base --is-ancestor "$old" "$new"; then
+              echo "$b 拒绝非快进：$old -> $new"
+              return 1
+            fi
+            # 不强推；若推送时目标分支已有分叉，由 Git 再次拒绝。
+            timeout 90 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push --no-follow-tags "$target" "$new:$ref" || return 1
+            echo "$b fast-forward $old -> $new"
+          }
+
+          conflict=0
           for b in BakaSU FinaSU; do
-            echo "== 追平 $b"
-            out=$(gh api -X POST "repos/$REPO/merge-upstream" -f branch="$b" 2>&1) && {
-              echo "  成功: $out"
-            } || {
-              case "$out" in
-                *"not behind"*|*"already up to date"*|*"up to date"*)
-                  echo "  已是最新" ;;
-                *conflict*|*Conflict*)
-                  echo "::warning::$b 追平遇到冲突，本次沿用旧脚本构建"
-                  CONFLICT=1 ;;
-                *)
-                  echo "::warning::$b 追平失败（非冲突）：$out"
-                  CONFLICT=1 ;;
-              esac
-            }
+            if ! sync_branch "$b"; then
+              echo "::warning::$b 未能快进，本次沿用仓库现有分支"
+              conflict=1
+            fi
           done
-          echo "sync_conflict=$CONFLICT" >> "$GITHUB_OUTPUT"
+          echo "sync_conflict=$conflict" >> "$GITHUB_OUTPUT"
 
       # 每版 URL 由 oplusrom 提供。本次刷新失败时仍然可以查已有的表。
       - name: 刷新映射表
